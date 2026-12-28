@@ -51,7 +51,7 @@ final class CertificatePinner: NSObject, URLSessionDelegate {
     // MARK: - Pinned hashes
     // SHA-256 of the SubjectPublicKeyInfo DER bytes, base64-encoded.
     // Managed by .github/workflows/check-cert-pins.yml (runs every Monday).
-    // Last checked: 2026-11-24 — live host serves the 2027-01-22 leaf below.
+    // Last checked: 2026-12-28 — live chain: leaf Wov0… (expires 2027-02-20) → WE6 → GTS Root R4.
     // New hashes are added alongside old ones (parallel pinning); hashes whose
     // expiry date is >14 days past are pruned automatically on the next run.
     //
@@ -62,9 +62,14 @@ final class CertificatePinner: NSObject, URLSessionDelegate {
     // intermediate pinned.
     // 2026-11-24: it happened again — the leaf rotated on 2026-10-24 and only WE1 matched
     // for a month. The GTS Root R4 is now pinned too as a second long-lived anchor.
+    // 2026-12-28: the leaf rotated AND Google moved Supabase from the WE1 intermediate to
+    // WE6, so neither the leaf nor WE1 matched — only the GTS Root R4 pin kept 1.3.1
+    // online. Builds without the root pin (≤ 1.3.0) cannot reach Supabase.
     private static let pinnedHashes: Set<String> = [
-        "B9zUXavotYYIs217h2OZnCqCTp2vB/2pNC1zDijcIAo=",  // leaf — CURRENTLY LIVE (served since 2026-10-24, expires 2027-01-22, refresh pins by ~2026-12-23)
-        "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",  // Google Trust Services WE1 intermediate CA (expires 2029-02-20)
+        "Wov0e+zdbgMr5Q0NytnUsW2tND7LSeBLFrkWj0F9uLs=",  // leaf — CURRENTLY LIVE (served since ~2026-12-22, expires 2027-02-20, refresh pins by ~2027-01-20)
+        "B9zUXavotYYIs217h2OZnCqCTp2vB/2pNC1zDijcIAo=",  // previous leaf (expires 2027-01-22) — no longer served
+        "LALux7WpkARY21N7EPPZqijs9P2Bo+RQ97hpPADIcnI=",  // Google Trust Services WE6 intermediate CA — CURRENTLY LIVE (expires 2029-10-24)
+        "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",  // Google Trust Services WE1 intermediate CA (expires 2029-02-20) — not served since 2026-12, kept in case Google rotates back
         "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="   // GTS Root R4 (cross-signed copy served in chain, expires 2028-01-28)
     ]
 
