@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Fetch live SPKI hashes
         id: fetch
@@ -53,6 +53,10 @@ jobs:
             | grep -v "PUBLIC KEY" | tr -d '\n' | base64 -d \
             | openssl dgst -sha256 -binary | base64)
 
+          INTERMEDIATE_CN=$(echo | openssl s_client -servername "$HOST" -connect "$HOST":443 -showcerts 2>/dev/null \
+            | awk '/-----BEGIN CERTIFICATE-----/{i++} i==2{print} /-----END CERTIFICATE-----/ && i==2{exit}' \
+            | openssl x509 -noout -subject -nameopt multiline | awk -F' = ' '/commonName/{print $2}')
+
           EXPIRY=$(echo | openssl s_client -servername "$HOST" -connect "$HOST":443 2>/dev/null \
             | openssl x509 -noout -enddate | cut -d= -f2)
 
@@ -62,11 +66,12 @@ jobs:
 
           echo "leaf=$LEAF"               >> "$GITHUB_OUTPUT"
           echo "intermediate=$INTERMEDIATE" >> "$GITHUB_OUTPUT"
+          echo "intermediate_cn=$INTERMEDIATE_CN" >> "$GITHUB_OUTPUT"
           echo "expiry=$EXPIRY"           >> "$GITHUB_OUTPUT"
           echo "days_left=$DAYS_LEFT"     >> "$GITHUB_OUTPUT"
 
           echo "Leaf hash:         $LEAF"
-          echo "Intermediate hash: $INTERMEDIATE"
+          echo "Intermediate hash: $INTERMEDIATE ($INTERMEDIATE_CN)"
           echo "Cert expires:      $EXPIRY ($DAYS_LEFT days)"
 
       - name: Is the live leaf pinned on the default branch?
@@ -100,11 +105,12 @@ jobs:
             "Hemvo/Core/Services/CertificatePinner.swift" \
             "${{ steps.fetch.outputs.leaf }}" \
             "${{ steps.fetch.outputs.intermediate }}" \
-            "${{ steps.fetch.outputs.expiry }}" <<'PYEOF'
+            "${{ steps.fetch.outputs.expiry }}" \
+            "${{ steps.fetch.outputs.intermediate_cn }}" <<'PYEOF'
           import sys, re
           from datetime import datetime, timezone, timedelta
 
-          path, new_leaf, new_intermediate, expiry_str = sys.argv[1:]
+          path, new_leaf, new_intermediate, expiry_str, intermediate_cn = sys.argv[1:]
 
           def parse_date(s):
               s = s.strip().rstrip(',)')
@@ -119,7 +125,7 @@ jobs:
           today_iso = today.strftime("%Y-%m-%d")
           new_expiry_dt = parse_date(expiry_str)
           new_expiry_iso = new_expiry_dt.strftime("%Y-%m-%d") if new_expiry_dt else expiry_str
-          remove_after_iso = (today + timedelta(days=21)).strftime("%Y-%m-%d")
+          refresh_by_iso = (new_expiry_dt - timedelta(days=30)).strftime("%Y-%m-%d") if new_expiry_dt else "?"
 
           with open(path) as f:
               src = f.read()
@@ -154,20 +160,20 @@ jobs:
                       print(f"Pruning expired hash ({(today - exp_dt).days}d past expiry): {hash_val[:32]}…")
                       continue
 
-              kept.append((hash_val, stripped))
+              comment = stripped.split('//', 1)[1].strip() if '//' in stripped else ''
+              kept.append((hash_val, comment))
 
           existing = {h for h, _ in kept}
           changed = False
 
           if new_leaf not in existing:
-              line = f'"{new_leaf}",  // leaf (expires {new_expiry_iso}, remove after {remove_after_iso})'
-              kept.insert(0, (new_leaf, line))
+              kept.insert(0, (new_leaf, f'leaf — NEW (expires {new_expiry_iso}, refresh pins by ~{refresh_by_iso})'))
               print(f"Added leaf: {new_leaf[:32]}…")
               changed = True
 
           if new_intermediate not in existing:
-              line = f'"{new_intermediate}"   // Google Trust Services WE1 intermediate CA'
-              kept.append((new_intermediate, line))
+              label = intermediate_cn or "unknown"
+              kept.insert(1, (new_intermediate, f'Google Trust Services {label} intermediate CA — NEW (added {today_iso})'))
               print(f"Added intermediate: {new_intermediate[:32]}…")
               changed = True
 
@@ -179,7 +185,13 @@ jobs:
               print("CertificatePinner.swift is already up to date.")
               sys.exit(0)
 
-          new_body = '\n' + ''.join(f'        {c}\n' for _, c in kept)
+          # Every entry but the last gets a trailing comma — the previous version
+          # copied lines verbatim and produced uncompilable Swift (PR #11).
+          lines = []
+          for i, (h, c) in enumerate(kept):
+              sep = ',' if i < len(kept) - 1 else ' '
+              lines.append(f'        "{h}"{sep}  // {c}\n' if c else f'        "{h}"{sep}\n')
+          new_body = '\n' + ''.join(lines)
           new_block = prefix + new_body + suffix
           src = src[:m.start()] + new_block + src[m.end():]
 
